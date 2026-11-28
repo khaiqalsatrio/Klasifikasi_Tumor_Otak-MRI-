@@ -1,0 +1,77 @@
+{
+  "test_accuracy": 0.955,
+  "macro_roc_auc_ovr": 0.9900895833333333,
+  "roc_auc_per_class": {
+    "glioma": 0.9655958333333334,
+    "meningioma": 0.9966229166666667,
+    "pituitary": 0.9999708333333333,
+    "notumor": 0.9981687499999999
+  },
+  "total_test_samples": 1600,
+  "total_misclassified": 72,
+  "classification_report": {
+    "glioma": {
+      "precision": 1.0,
+      "recall": 0.835,
+      "f1-score": 0.9100817438692098,
+      "support": 400.0
+    },
+    "meningioma": {
+      "precision": 0.9294117647058824,
+      "recall": 0.9875,
+      "f1-score": 0.9575757575757575,
+      "support": 400.0
+    },
+    "pituitary": {
+      "precision": 0.9876237623762376,
+      "recall": 0.9975,
+      "f1-score": 0.9925373134328358,
+      "support": 400.0
+    },
+    "notumor": {
+      "precision": 0.9153318077803204,
+      "recall": 1.0,
+      "f1-score": 0.955794504181601,
+      "support": 400.0
+    },
+    "accuracy": 0.955,
+    "macro avg": {
+      "precision": 0.9580918337156101,
+      "recall": 0.9550000000000001,
+      "f1-score": 0.953997329764851,
+      "support": 1600.0
+    },
+    "weighted avg": {
+      "precision": 0.95809183371561,
+      "recall": 0.955,
+      "f1-score": 0.953997329764851,
+      "support": 1600.0
+    }
+  },
+  "confusion_matrix": [
+    [
+      334,
+      29,
+      1,
+      36
+    ],
+    [
+      0,
+      395,
+      4,
+      1
+    ],
+    [
+      0,
+      1,
+      399,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      400
+    ]
+  ]
+}
