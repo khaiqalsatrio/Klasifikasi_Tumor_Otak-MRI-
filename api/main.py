@@ -11,7 +11,7 @@ from PIL import Image, UnidentifiedImageError
 from src.config import BEST_MODEL_PATH
 from src.dataset import IMAGE_EXTENSIONS, get_transforms
 from src.gradcam import compute_gradcam, get_target_layer, overlay_heatmap
-from src.predict import get_cached_model, predict_pil_image
+from src.predict import get_cached_model, predict_pil_image, validate_mri_image
 
 MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB
 ALLOWED_CONTENT_TYPES = {
@@ -54,7 +54,11 @@ async def _read_and_validate_image(file: UploadFile) -> Image.Image:
         with Image.open(io.BytesIO(raw_bytes)) as img:
             img.verify()
         with Image.open(io.BytesIO(raw_bytes)) as img:
-            return img.convert("RGB")
+            rgb_img = img.convert("RGB")
+        validate_mri_image(rgb_img)
+        return rgb_img
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except (UnidentifiedImageError, OSError) as exc:
         raise HTTPException(
             status_code=400,

@@ -1,233 +1,230 @@
-"""Frontend Streamlit modern (dark radiology dashboard) untuk klasifikasi tumor otak MRI."""
+"""Frontend Streamlit (NeuroScan AI PACS Workstation) untuk klasifikasi tumor otak MRI."""
 
 import io
 import json
+import time
 from pathlib import Path
 from typing import Dict
 
 import streamlit as st
 from PIL import Image, UnidentifiedImageError
 
-from src.config import TEST_DIR
+from src.config import CLASS_NAMES, TEST_DIR
 from src.dataset import get_transforms
 from src.gradcam import compute_gradcam, get_target_layer, overlay_heatmap
-from src.predict import get_cached_model, predict_pil_image
+from src.predict import get_cached_model, predict_pil_image, validate_mri_image
 
 st.set_page_config(
-    page_title="NeuroScan AI — Klasifikasi Tumor Otak MRI",
+    page_title="NeuroScan AI — Radiology Workstation",
     page_icon="🧠",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="collapsed",
 )
 
-# Dark-mode radiology dashboard styling + responsive rules
+# Dark PACS / Radiology Workstation styling + responsive rules
 st.markdown(
     """
     <style>
-        /* Latar belakang utama */
         .stApp {
-            background-color: #060b16;
+            background-color: #050912;
             color: #e2e8f0;
         }
         header[data-testid="stHeader"] {
-            background-color: rgba(6, 11, 22, 0.85);
+            background-color: rgba(5, 9, 18, 0.88);
             backdrop-filter: blur(8px);
         }
         section[data-testid="stSidebar"] {
-            background-color: #0b1220;
-            border-right: 1px solid rgba(56, 189, 248, 0.14);
+            display: none;
         }
         .main .block-container,
         div[data-testid="stMainBlockContainer"] {
             max-width: 100% !important;
             width: 100% !important;
-            padding-top: 3.25rem !important;
-            padding-left: 1.5rem !important;
-            padding-right: 1.5rem !important;
-            padding-bottom: 2rem !important;
+            padding-top: 3.1rem !important;
+            padding-left: 1.35rem !important;
+            padding-right: 1.35rem !important;
+            padding-bottom: 1.5rem !important;
         }
 
-        /* Header bar */
-        .ns-header {
+        /* Top Workstation Header */
+        .ws-header {
             display: flex;
             flex-wrap: wrap;
             justify-content: space-between;
             align-items: center;
             gap: 0.75rem;
-            background: linear-gradient(135deg, #0b1220 0%, #111c33 100%);
+            background: linear-gradient(135deg, #0a101d 0%, #0f172a 100%);
             border: 1px solid rgba(56, 189, 248, 0.18);
-            border-radius: 14px;
-            padding: 1rem 1.35rem;
-            margin-bottom: 1rem;
+            border-radius: 12px;
+            padding: 0.85rem 1.2rem;
+            margin-bottom: 0.75rem;
         }
-        .ns-brand {
-            display: flex;
-            flex-direction: column;
-            gap: 0.2rem;
-        }
-        .ns-title-row {
+        .ws-brand-wrap {
             display: flex;
             flex-wrap: wrap;
             align-items: center;
-            gap: 0.55rem;
+            gap: 0.7rem;
         }
-        .ns-title {
-            font-size: 1.3rem;
+        .ws-logo {
+            background: rgba(14, 165, 233, 0.14);
+            border: 1px solid rgba(56, 189, 248, 0.35);
+            color: #38bdf8;
+            font-weight: 700;
+            font-size: 0.78rem;
+            padding: 0.35rem 0.65rem;
+            border-radius: 8px;
+            letter-spacing: 0.04em;
+        }
+        .ws-title {
+            font-size: 1.15rem;
             font-weight: 700;
             color: #f8fafc;
         }
-        .ns-tag {
-            background: rgba(6, 182, 212, 0.16);
-            color: #22d3ee;
-            border: 1px solid rgba(34, 211, 238, 0.35);
-            padding: 0.15rem 0.55rem;
+        .ws-sub {
+            font-size: 0.78rem;
+            color: #94a3b8;
+        }
+        .ws-tag-research {
+            background: rgba(148, 163, 184, 0.12);
+            border: 1px solid rgba(148, 163, 184, 0.25);
+            color: #cbd5e1;
+            font-size: 0.7rem;
+            font-weight: 600;
+            padding: 0.2rem 0.5rem;
             border-radius: 6px;
+        }
+        .ws-right-pills {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 0.5rem;
+        }
+        .pill-ready {
+            background: rgba(16, 185, 129, 0.14);
+            border: 1px solid rgba(16, 185, 129, 0.38);
+            color: #34d399;
+            padding: 0.28rem 0.7rem;
+            border-radius: 8px;
+            font-size: 0.75rem;
+            font-weight: 700;
+        }
+        .pill-info {
+            background: #0d1526;
+            border: 1px solid rgba(148, 163, 184, 0.2);
+            color: #cbd5e1;
+            padding: 0.28rem 0.7rem;
+            border-radius: 8px;
             font-size: 0.75rem;
             font-weight: 600;
         }
-        .ns-subtitle {
-            font-size: 0.85rem;
-            color: #94a3b8;
-        }
-        .ns-status-group {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 0.5rem;
-            align-items: center;
-        }
-        .ns-pill-online {
-            background: rgba(16, 185, 129, 0.14);
-            color: #34d399;
-            border: 1px solid rgba(16, 185, 129, 0.35);
-            padding: 0.3rem 0.75rem;
-            border-radius: 999px;
-            font-size: 0.78rem;
-            font-weight: 600;
-        }
-        .ns-pill-metric {
-            background: rgba(148, 163, 184, 0.1);
-            color: #cbd5e1;
-            border: 1px solid rgba(148, 163, 184, 0.22);
-            padding: 0.3rem 0.75rem;
-            border-radius: 999px;
-            font-size: 0.78rem;
-            font-weight: 600;
-        }
 
-        /* Disclaimer */
-        .ns-disclaimer {
-            background: rgba(245, 158, 11, 0.08);
-            border: 1px solid rgba(245, 158, 11, 0.32);
+        /* Disclaimer Strip */
+        .ws-disclaimer {
+            background: rgba(245, 158, 11, 0.07);
+            border: 1px solid rgba(245, 158, 11, 0.28);
             border-left: 4px solid #f59e0b;
             border-radius: 10px;
-            padding: 0.85rem 1rem;
-            font-size: 0.86rem;
+            padding: 0.65rem 1rem;
+            font-size: 0.83rem;
             color: #fde68a;
-            margin-bottom: 1rem;
-            line-height: 1.45;
-        }
-
-        /* Dark cards */
-        .ns-card {
-            background: #0d1526;
-            border: 1px solid rgba(56, 189, 248, 0.15);
-            border-radius: 12px;
-            padding: 1.1rem 1.2rem;
             margin-bottom: 0.9rem;
         }
-        .ns-card-label {
-            font-size: 0.74rem;
-            letter-spacing: 0.06em;
-            text-transform: uppercase;
-            color: #94a3b8;
-            font-weight: 600;
+
+        /* Cards */
+        .ws-card {
+            background: #0a101d;
+            border: 1px solid rgba(56, 189, 248, 0.15);
+            border-radius: 12px;
+            padding: 0.95rem 1.05rem;
+            margin-bottom: 0.85rem;
         }
-        .ns-pred-header {
+        .ws-card-head {
             display: flex;
             justify-content: space-between;
             align-items: center;
             gap: 0.5rem;
-            margin-bottom: 0.6rem;
-        }
-        .ns-conf-chip {
-            font-size: 0.76rem;
-            color: #34d399;
-            font-weight: 600;
-        }
-        .ns-badge-tumor {
-            display: inline-block;
-            background: rgba(244, 63, 94, 0.16);
-            color: #fb7185;
-            border: 1px solid rgba(244, 63, 94, 0.4);
-            padding: 0.3rem 0.9rem;
-            border-radius: 999px;
-            font-weight: 700;
-            font-size: 1rem;
-            margin-bottom: 0.55rem;
-        }
-        .ns-badge-safe {
-            display: inline-block;
-            background: rgba(16, 185, 129, 0.16);
-            color: #34d399;
-            border: 1px solid rgba(16, 185, 129, 0.4);
-            padding: 0.3rem 0.9rem;
-            border-radius: 999px;
-            font-weight: 700;
-            font-size: 1rem;
-            margin-bottom: 0.55rem;
-        }
-        .ns-conf-value {
-            font-size: 2rem;
-            font-weight: 700;
-            color: #f8fafc;
-            line-height: 1.15;
-            margin-bottom: 0.45rem;
-        }
-        .ns-desc {
-            font-size: 0.86rem;
-            color: #cbd5e1;
-            line-height: 1.45;
-        }
-
-        /* Sidebar class info cards */
-        .sb-class-card {
-            background: #111b2e;
-            border: 1px solid rgba(148, 163, 184, 0.14);
-            border-radius: 10px;
-            padding: 0.65rem 0.8rem;
-            margin-bottom: 0.55rem;
-        }
-        .sb-class-title {
-            font-weight: 700;
-            font-size: 0.86rem;
-            margin-bottom: 0.2rem;
-        }
-        .sb-class-desc {
-            font-size: 0.78rem;
-            color: #94a3b8;
-            line-height: 1.35;
-        }
-
-        /* Probability bars */
-        .prob-row {
             margin-bottom: 0.65rem;
         }
+        .ws-card-title {
+            font-size: 0.76rem;
+            font-weight: 700;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+            color: #cbd5e1;
+        }
+        .ws-chip {
+            font-size: 0.7rem;
+            color: #94a3b8;
+            background: #111c33;
+            border: 1px solid rgba(148, 163, 184, 0.2);
+            padding: 0.15rem 0.5rem;
+            border-radius: 6px;
+        }
+
+        /* Prediction Main */
+        .pred-row-top {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: space-between;
+            align-items: center;
+            gap: 0.6rem;
+            margin: 0.45rem 0 0.65rem 0;
+        }
+        .pred-badge {
+            display: inline-block;
+            padding: 0.35rem 0.95rem;
+            border-radius: 8px;
+            font-weight: 700;
+            font-size: 1rem;
+        }
+        .pred-tumor {
+            background: rgba(14, 165, 233, 0.15);
+            color: #38bdf8;
+            border: 1px solid rgba(56, 189, 248, 0.4);
+        }
+        .pred-safe {
+            background: rgba(16, 185, 129, 0.15);
+            color: #34d399;
+            border: 1px solid rgba(16, 185, 129, 0.4);
+        }
+        .pred-conf {
+            font-size: 2.05rem;
+            font-weight: 700;
+            color: #f8fafc;
+            line-height: 1.1;
+        }
+
+        /* Class Cards */
+        .cls-item {
+            background: #0d1526;
+            border: 1px solid rgba(148, 163, 184, 0.14);
+            border-radius: 9px;
+            padding: 0.6rem 0.75rem;
+            margin-bottom: 0.5rem;
+        }
+        .cls-item-active {
+            background: rgba(14, 165, 233, 0.08);
+            border: 1px solid rgba(56, 189, 248, 0.45);
+        }
+
+        /* Probabilities */
+        .prob-row { margin-bottom: 0.6rem; }
         .prob-meta {
             display: flex;
             justify-content: space-between;
-            font-size: 0.84rem;
-            margin-bottom: 0.22rem;
+            font-size: 0.83rem;
+            margin-bottom: 0.2rem;
         }
         .prob-track {
             width: 100%;
             height: 7px;
-            background: #1e293b;
+            background: #172033;
             border-radius: 999px;
             overflow: hidden;
         }
         .prob-fill-top {
             height: 100%;
-            background: linear-gradient(90deg, #06b6d4, #22d3ee);
+            background: linear-gradient(90deg, #0284c7, #38bdf8);
             border-radius: 999px;
         }
         .prob-fill-other {
@@ -236,8 +233,36 @@ st.markdown(
             border-radius: 999px;
         }
 
-        /* Responsive adjustments */
-        @media (max-width: 1100px) {
+        /* Colorbar legend */
+        .cmap-legend {
+            display: flex;
+            align-items: center;
+            gap: 0.55rem;
+            font-size: 0.74rem;
+            color: #94a3b8;
+            margin-top: 0.4rem;
+        }
+        .cmap-bar {
+            flex: 1;
+            height: 7px;
+            border-radius: 999px;
+        }
+
+        /* Footer */
+        .ws-footer {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: space-between;
+            gap: 0.5rem;
+            border-top: 1px solid rgba(148, 163, 184, 0.14);
+            padding-top: 0.75rem;
+            margin-top: 0.75rem;
+            font-size: 0.76rem;
+            color: #64748b;
+        }
+
+        /* Responsive column stacking */
+        @media (max-width: 1180px) {
             div[data-testid="stHorizontalBlock"] {
                 flex-wrap: wrap !important;
             }
@@ -246,17 +271,14 @@ st.markdown(
                 flex: 1 1 100% !important;
             }
         }
-        @media (max-width: 900px) {
+        @media (max-width: 768px) {
             .main .block-container,
             div[data-testid="stMainBlockContainer"] {
-                padding-left: 0.9rem !important;
-                padding-right: 0.9rem !important;
+                padding-left: 0.8rem !important;
+                padding-right: 0.8rem !important;
             }
-            .ns-title {
-                font-size: 1.1rem;
-            }
-            .ns-conf-value {
-                font-size: 1.6rem;
+            .pred-conf {
+                font-size: 1.65rem;
             }
         }
     </style>
@@ -267,24 +289,30 @@ st.markdown(
 CLASS_INFO: Dict[str, Dict[str, str]] = {
     "glioma": {
         "title": "Glioma",
-        "color": "#fb7185",
+        "class_tag": "Class 0",
         "desc": "Tumor yang berasal dari sel glial pada jaringan parenkim otak atau sumsum tulang belakang.",
     },
     "meningioma": {
         "title": "Meningioma",
-        "color": "#fbbf24",
+        "class_tag": "Class 1",
         "desc": "Tumor yang tumbuh pada meninges (selaput pelindung otak dan sumsum tulang belakang).",
     },
     "pituitary": {
         "title": "Pituitary",
-        "color": "#c084fc",
+        "class_tag": "Class 2",
         "desc": "Tumor pada kelenjar pituitari (hipofisis) di dasar otak yang berperan mengatur hormon.",
     },
     "notumor": {
         "title": "No Tumor (Normal)",
-        "color": "#34d399",
+        "class_tag": "Class 3",
         "desc": "Tidak terdeteksi indikasi massa tumor pada citra MRI yang dianalisis.",
     },
+}
+
+CMAP_GRADIENTS = {
+    "Jet": "linear-gradient(90deg, #000080, #0080ff, #00ff80, #ffff00, #ff0000)",
+    "Viridis": "linear-gradient(90deg, #440154, #31688e, #35b779, #fde725)",
+    "Inferno": "linear-gradient(90deg, #000004, #781c6d, #ed6925, #fcffa4)",
 }
 
 
@@ -295,22 +323,65 @@ def _load_image_from_bytes(raw_bytes: bytes) -> Image.Image:
         return img.convert("RGB")
 
 
-# --- Sidebar ---
-with st.sidebar:
-    st.markdown("### ℹ️ Panduan Singkat Alur Analisis")
+# Placeholder header latency diisi setelah inference bila ada citra
+header_placeholder = st.empty()
+
+st.markdown(
+    '<div class="ws-disclaimer">'
+    '⚠️ <strong>Catatan Penting:</strong> Aplikasi ini dirancang untuk tujuan riset dan edukasi, '
+    '<strong>bukan pengganti diagnosis medis formal</strong> oleh dokter spesialis neurologi/radiologi.'
+    '</div>',
+    unsafe_allow_html=True,
+)
+
+# 3-Column Workstation Grid
+col_left, col_center, col_right = st.columns([1.0, 1.55, 1.15], gap="medium")
+
+# --- KOLOM KIRI: Input, Parameter Grad-CAM, Tentang Kelas ---
+with col_left:
     st.markdown(
-        """
-        1. **Unggah** citra MRI otak (`JPG/PNG/BMP/TIFF`) atau pilih preset contoh.
-        2. Sistem memprediksi **4 kategori**: `Glioma`, `Meningioma`, `Pituitary`, `No Tumor`.
-        3. **Grad-CAM** menyorot area paling berpengaruh terhadap keputusan model.
-        """
+        '<div class="ws-card">'
+        '<div class="ws-card-head">'
+        '<span class="ws-card-title">📂 Citra MRI Masukan</span>'
+        '<span class="ws-chip">JPG / PNG / BMP / TIFF</span>'
+        '</div>'
+        '</div>',
+        unsafe_allow_html=True,
     )
-    st.divider()
+    uploaded_file = st.file_uploader(
+        "Unggah Citra MRI Otak",
+        type=["jpg", "jpeg", "png", "bmp", "tif", "tiff"],
+        label_visibility="collapsed",
+    )
+
+    sample_options = {"— Pilih Sampel Uji Klinis (Test Set) —": None}
+    if TEST_DIR.exists():
+        for cls in CLASS_NAMES:
+            cls_dir = TEST_DIR / cls
+            if cls_dir.exists():
+                first_img = next(iter(sorted(cls_dir.glob("*.jpg"))), None)
+                if first_img is not None:
+                    sample_options[f"Sampel: {CLASS_INFO[cls]['title']} ({first_img.name})"] = first_img
+
+    selected_sample = st.selectbox(
+        "Pilih Sampel Uji (Test Set):",
+        list(sample_options.keys()),
+    )
+
+    st.markdown(
+        '<div class="ws-card" style="margin-top:0.65rem;">'
+        '<div class="ws-card-head">'
+        '<span class="ws-card-title">🎛️ Grad-CAM Parameter</span>'
+        '<span class="ws-chip">layer4[-1]</span>'
+        '</div>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
     alpha = st.slider(
-        "Transparansi Heatmap Grad-CAM",
+        "Transparansi Heatmap (α)",
         min_value=0.10,
         max_value=0.80,
-        value=0.45,
+        value=0.50,
         step=0.05,
     )
     cmap_choice = st.radio(
@@ -318,108 +389,104 @@ with st.sidebar:
         options=["Jet", "Viridis", "Inferno"],
         horizontal=True,
     )
-    st.divider()
-    st.markdown("### 📋 Tentang Kelas Diagnosis")
-    for info in CLASS_INFO.values():
-        st.markdown(
-            f"""
-            <div class="sb-class-card">
-                <div class="sb-class-title" style="color:{info['color']};">{info['title']}</div>
-                <div class="sb-class-desc">{info['desc']}</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
+
+    class_cards_placeholder = st.empty()
+
+# --- VALIDASI & PROSES INFERENCE ---
+image: Image.Image | None = None
+source_name = ""
+
+if uploaded_file is not None:
+    try:
+        image = _load_image_from_bytes(uploaded_file.getvalue())
+        validate_mri_image(image)
+        source_name = uploaded_file.name
+    except ValueError as exc:
+        with col_center:
+            st.error(f"Validasi Gambar Ditolak: {exc}")
+        image = None
+    except (UnidentifiedImageError, OSError):
+        with col_center:
+            st.error("File yang diunggah korup atau bukan gambar yang valid.")
+        image = None
+elif sample_options[selected_sample] is not None:
+    sample_path: Path = sample_options[selected_sample]
+    image = _load_image_from_bytes(sample_path.read_bytes())
+    source_name = sample_path.name
+
+# Render daftar kelas di kolom kiri (highlight jika sudah ada prediksi)
+def _render_class_cards(active_label: str | None = None) -> None:
+    html_parts = [
+        '<div class="ws-card" style="margin-top:0.75rem;">'
+        '<div class="ws-card-head"><span class="ws-card-title">📖 Tentang Kelas Diagnosis</span></div>'
+    ]
+    for cls_key in ["pituitary", "meningioma", "glioma", "notumor"]:
+        cinfo = CLASS_INFO[cls_key]
+        is_active = cls_key == active_label
+        item_cls = "cls-item cls-item-active" if is_active else "cls-item"
+        dot = '<span style="color:#38bdf8;">● </span>' if is_active else ""
+        title_color = "#38bdf8" if is_active else "#e2e8f0"
+        html_parts.append(
+            f'<div class="{item_cls}">'
+            f'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.2rem;">'
+            f'<span style="font-weight:700;font-size:0.84rem;color:{title_color};">{dot}{cinfo["title"]}</span>'
+            f'<span style="font-size:0.7rem;color:#64748b;">{cinfo["class_tag"]}</span>'
+            f'</div>'
+            f'<div style="font-size:0.76rem;color:#94a3b8;line-height:1.35;">{cinfo["desc"]}</div>'
+            f'</div>'
         )
-    st.divider()
-    st.caption("Model Backbone: **ResNet50**  \nTest Accuracy: **95.50%** | Macro AUC: **0.9901**")
+    html_parts.append("</div>")
+    class_cards_placeholder.markdown("".join(html_parts), unsafe_allow_html=True)
 
-# --- Top Header ---
-st.markdown(
-    """
-    <div class="ns-header">
-        <div class="ns-brand">
-            <div class="ns-title-row">
-                <span class="ns-title">🧠 NeuroScan AI</span>
-                <span class="ns-tag">ResNet50</span>
-                <span class="ns-subtitle">| Deteksi & Klasifikasi Tumor Otak (MRI)</span>
-            </div>
-            <div class="ns-subtitle">Arsitektur Transfer Learning dengan Explainable AI (Grad-CAM Activation Map)</div>
-        </div>
-        <div class="ns-status-group">
-            <span class="ns-pill-online">● MODEL READY</span>
-            <span class="ns-pill-metric">Test Acc: 95.50%</span>
-        </div>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
 
-# --- Layout Utama (Tengah: Input + Dual View | Kanan: Hasil & Probabilitas) ---
-center_col, right_col = st.columns([1.45, 1], gap="large")
-
-with center_col:
-    st.markdown(
-        """
-        <div class="ns-disclaimer">
-            ⚠️ <strong>Catatan Penting:</strong> Aplikasi ini dirancang untuk tujuan riset dan edukasi,
-            <strong>bukan pengganti diagnosis medis formal</strong> oleh dokter spesialis neurologi/radiologi.
-        </div>
-        """,
+def _render_header(latency_text: str = "Ready") -> None:
+    header_placeholder.markdown(
+        f'<div class="ws-header">'
+        f'<div class="ws-brand-wrap">'
+        f'<span class="ws-logo">PACS<br>AI</span>'
+        f'<div>'
+        f'<div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">'
+        f'<span class="ws-title">NeuroScan AI</span>'
+        f'<span class="ws-tag-research">RESEARCH USE ONLY</span>'
+        f'</div>'
+        f'<div class="ws-sub">ResNet50 Transfer Learning · Grad-CAM Explainability · Layer: layer4[-1]</div>'
+        f'</div>'
+        f'</div>'
+        f'<div class="ws-right-pills">'
+        f'<span class="pill-ready">● MODEL READY</span>'
+        f'<span class="pill-info">Acc: 95.50% · Lat: {latency_text}</span>'
+        f'</div>'
+        f'</div>',
         unsafe_allow_html=True,
     )
 
-    up_col, smp_col = st.columns([1.15, 1], gap="medium")
-    with up_col:
-        uploaded_file = st.file_uploader(
-            "Unggah Citra MRI Otak",
-            type=["jpg", "jpeg", "png", "bmp", "tif", "tiff"],
-            help="Maksimal 10 MB (JPG, PNG, BMP, TIFF).",
-        )
 
-    sample_options = {"— Pilih contoh dari Test Set —": None}
-    if TEST_DIR.exists():
-        for cls in ["glioma", "meningioma", "pituitary", "notumor"]:
-            cls_dir = TEST_DIR / cls
-            if cls_dir.exists():
-                first_img = next(iter(sorted(cls_dir.glob("*.jpg"))), None)
-                if first_img is not None:
-                    sample_options[f"Contoh: {CLASS_INFO[cls]['title']} ({first_img.name})"] = first_img
-
-    with smp_col:
-        selected_sample = st.selectbox("Atau Coba Contoh Cepat", list(sample_options.keys()))
-
-    image: Image.Image | None = None
-    source_name = ""
-
-    if uploaded_file is not None:
-        try:
-            image = _load_image_from_bytes(uploaded_file.getvalue())
-            source_name = uploaded_file.name
-        except (UnidentifiedImageError, OSError):
-            st.error("File yang diunggah korup atau bukan gambar yang valid.")
-            st.stop()
-    elif sample_options[selected_sample] is not None:
-        sample_path: Path = sample_options[selected_sample]
-        image = _load_image_from_bytes(sample_path.read_bytes())
-        source_name = sample_path.name
-
-    if image is None:
+if image is None:
+    _render_header("Standby")
+    _render_class_cards(None)
+    with col_center:
         st.markdown(
-            """
-            <div class="ns-card" style="text-align:center;padding:2.5rem 1rem;">
-                <div style="font-size:1.05rem;font-weight:600;color:#cbd5e1;margin-bottom:0.35rem;">
-                    Dual Comparative View Siap
-                </div>
-                <div style="font-size:0.86rem;color:#64748b;">
-                    Unggah citra MRI atau pilih contoh cepat di atas untuk melihat prediksi dan peta fokus Grad-CAM.
-                </div>
-            </div>
-            """,
+            '<div class="ws-card" style="text-align:center;padding:3rem 1.25rem;">'
+            '<div style="font-size:1.05rem;font-weight:600;color:#cbd5e1;margin-bottom:0.4rem;">'
+            'Dual Comparative View Siap'
+            '</div>'
+            '<div style="font-size:0.85rem;color:#64748b;">'
+            'Unggah citra MRI atau pilih sampel uji pada panel kiri untuk memulai analisis.'
+            '</div>'
+            '</div>',
             unsafe_allow_html=True,
         )
-        st.stop()
-
-    with st.spinner("Menganalisis citra MRI & menghitung peta fokus Grad-CAM..."):
+    with col_right:
+        st.markdown(
+            '<div class="ws-card" style="text-align:center;padding:2.5rem 1rem;">'
+            '<div class="ws-card-title" style="margin-bottom:0.4rem;">Hasil Prediksi Utama</div>'
+            '<div style="font-size:0.84rem;color:#64748b;">Menunggu citra MRI masukan...</div>'
+            '</div>',
+            unsafe_allow_html=True,
+        )
+else:
+    t0 = time.perf_counter()
+    with st.spinner("Menjalankan inferensi ResNet50 & menghitung peta Grad-CAM..."):
         result = predict_pil_image(image)
         model, _, device = get_cached_model()
         _, eval_transform = get_transforms()
@@ -430,119 +497,185 @@ with center_col:
         gradcam_img = overlay_heatmap(
             image, cam, alpha=alpha, colormap_name=cmap_choice.lower()
         )
+    latency_ms = (time.perf_counter() - t0) * 1000.0
 
+    _render_header(f"{latency_ms:.0f}ms")
+    _render_class_cards(result["label"])
     orig_w, orig_h = image.size
-    st.markdown(
-        f"""
-        <div class="ns-card" style="padding:0.75rem 1rem;margin-bottom:0.65rem;">
-            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:0.5rem;">
-                <span style="font-weight:600;color:#f8fafc;">🖼️ Dual Comparative View</span>
-                <span style="font-size:0.8rem;color:#94a3b8;">File: <code>{source_name}</code> | Dimensi: {orig_w} × {orig_h} px</span>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
 
-    view1, view2 = st.columns(2, gap="medium")
-    with view1:
-        st.caption("Citra MRI Asli")
-        st.image(image, use_container_width=True)
-    with view2:
-        st.caption(f"Area Fokus AI (Grad-CAM · {cmap_choice})")
-        st.image(gradcam_img, use_container_width=True)
-        st.caption("Area paling terang/merah menunjukkan bagian yang paling memengaruhi prediksi (`layer4[-1]`).")
-
-with right_col:
-    pred_label = result["label"]
-    confidence = result["confidence"]
-    info = CLASS_INFO[pred_label]
-    badge_cls = "ns-badge-safe" if pred_label == "notumor" else "ns-badge-tumor"
-    conf_level = "High Confidence" if confidence >= 0.80 else ("Moderate" if confidence >= 0.60 else "Low Confidence")
-
-    st.markdown(
-        f"""
-        <div class="ns-card">
-            <div class="ns-pred-header">
-                <span class="ns-card-label">Hasil Prediksi Utama</span>
-                <span class="ns-conf-chip">● {conf_level}</span>
-            </div>
-            <span class="{badge_cls}">{info['title']}</span>
-            <div class="ns-conf-value">{confidence:.2%}</div>
-            <div class="ns-desc">{info['desc']}</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    # Distribusi probabilitas dengan progress bar kustom (tanpa indentasi agar tidak dianggap code block)
-    sorted_probs = sorted(result["probabilities"].items(), key=lambda x: x[1], reverse=True)
-    bars_html = ['<div class="ns-card"><div class="ns-card-label" style="margin-bottom:0.75rem;">Distribusi Probabilitas per Kelas</div>']
-    for idx, (cls_name, prob) in enumerate(sorted_probs):
-        fill_cls = "prob-fill-top" if idx == 0 else "prob-fill-other"
-        pct = max(0.0, min(100.0, prob * 100.0))
-        fw = "700" if idx == 0 else "500"
-        val_color = "#22d3ee" if idx == 0 else "#94a3b8"
-        bars_html.append(
-            f'<div class="prob-row">'
-            f'<div class="prob-meta">'
-            f'<span style="color:#e2e8f0;font-weight:{fw};">{CLASS_INFO[cls_name]["title"]}</span>'
-            f'<span style="color:{val_color};font-weight:600;">{prob:.2%}</span>'
+    # --- KOLOM TENGAH: Dual Comparative View ---
+    with col_center:
+        st.markdown(
+            f'<div class="ws-card" style="margin-bottom:0.65rem;">'
+            f'<div class="ws-card-head" style="margin-bottom:0;">'
+            f'<span class="ws-card-title">🟦 Dual Comparative View</span>'
+            f'<span class="ws-chip">{source_name} · {orig_w}×{orig_h} px</span>'
             f'</div>'
-            f'<div class="prob-track"><div class="{fill_cls}" style="width:{pct:.2f}%;"></div></div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+        v1, v2 = st.columns(2, gap="small")
+        with v1:
+            st.caption("Citra MRI Asli")
+            st.image(image, use_container_width=True)
+        with v2:
+            st.caption(f"Area Fokus AI (Grad-CAM · {cmap_choice} Map)")
+            st.image(gradcam_img, use_container_width=True)
+
+        st.markdown(
+            f'<div class="cmap-legend">'
+            f'<span>0.0</span>'
+            f'<div class="cmap-bar" style="background:{CMAP_GRADIENTS[cmap_choice]};"></div>'
+            f'<span>1.0</span>'
             f'</div>'
+            f'<div style="font-size:0.78rem;color:#94a3b8;margin-top:0.35rem;margin-bottom:0.75rem;">'
+            f'Area paling terang/merah menunjukkan bagian yang paling memengaruhi prediksi (<code>layer4[-1]</code>).'
+            f'</div>',
+            unsafe_allow_html=True,
         )
-    bars_html.append("</div>")
-    st.markdown("".join(bars_html), unsafe_allow_html=True)
 
-    # Ringkasan teknis citra
-    st.markdown(
-        f"""
-        <div class="ns-card" style="font-size:0.84rem;">
-            <div style="display:flex;justify-content:space-between;margin-bottom:0.35rem;">
-                <span style="color:#94a3b8;">Integritas Citra Input</span>
-                <span style="color:#34d399;font-weight:600;">Valid</span>
-            </div>
-            <div style="display:flex;justify-content:space-between;margin-bottom:0.35rem;">
-                <span style="color:#94a3b8;">Dimensi Asli</span>
-                <span style="color:#e2e8f0;">{orig_w} × {orig_h} px</span>
-            </div>
-            <div style="display:flex;justify-content:space-between;">
-                <span style="color:#94a3b8;">Device Inference</span>
-                <span style="color:#e2e8f0;">{str(device).upper()}</span>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    # Tombol unduh hasil (fungsional)
-    img_buf = io.BytesIO()
-    gradcam_img.save(img_buf, format="PNG")
-    dl_c1, dl_c2 = st.columns(2)
-    with dl_c1:
-        st.download_button(
-            "⬇️ Unduh Grad-CAM (PNG)",
-            data=img_buf.getvalue(),
-            file_name=f"gradcam_{Path(source_name).stem}.png",
-            mime="image/png",
-            use_container_width=True,
-        )
-    with dl_c2:
+        img_buf = io.BytesIO()
+        gradcam_img.save(img_buf, format="PNG")
         report_json = json.dumps(
             {
                 "file": source_name,
-                "label": pred_label,
-                "confidence": confidence,
+                "label": result["label"],
+                "confidence": result["confidence"],
                 "probabilities": result["probabilities"],
+                "latency_ms": round(latency_ms, 2),
                 "disclaimer": "Bukan pengganti diagnosis medis",
             },
             indent=2,
         )
-        st.download_button(
-            "⬇️ Unduh Hasil (JSON)",
-            data=report_json,
-            file_name=f"prediksi_{Path(source_name).stem}.json",
-            mime="application/json",
-            use_container_width=True,
+        dl1, dl2 = st.columns(2, gap="small")
+        with dl1:
+            st.download_button(
+                "⬇️ Unduh Grad-CAM (PNG)",
+                data=img_buf.getvalue(),
+                file_name=f"gradcam_{Path(source_name).stem}.png",
+                mime="image/png",
+                use_container_width=True,
+            )
+        with dl2:
+            st.download_button(
+                "⬇️ Raw Data (JSON)",
+                data=report_json,
+                file_name=f"prediksi_{Path(source_name).stem}.json",
+                mime="application/json",
+                use_container_width=True,
+            )
+
+    # --- KOLOM KANAN: Hasil Prediksi, Penjelasan Low Confidence, Softmax, Telemetri ---
+    with col_right:
+        pred_label = result["label"]
+        confidence = result["confidence"]
+        info = CLASS_INFO[pred_label]
+        badge_cls = "pred-safe" if pred_label == "notumor" else "pred-tumor"
+
+        sorted_probs = sorted(result["probabilities"].items(), key=lambda x: x[1], reverse=True)
+        top1_cls, top1_prob = sorted_probs[0]
+        top2_cls, top2_prob = sorted_probs[1]
+        margin = top1_prob - top2_prob
+
+        if confidence >= 0.80:
+            conf_level, conf_color, conf_bg = "High Confidence", "#34d399", "rgba(16,185,129,0.14)"
+        elif confidence >= 0.60:
+            conf_level, conf_color, conf_bg = "Moderate Confidence", "#fbbf24", "rgba(245,158,11,0.14)"
+        else:
+            conf_level, conf_color, conf_bg = "Low Confidence / Borderline", "#fbbf24", "rgba(245,158,11,0.14)"
+
+        st.markdown(
+            f'<div class="ws-card">'
+            f'<div class="ws-card-head">'
+            f'<span class="ws-card-title">Hasil Prediksi Utama</span>'
+            f'<span style="font-size:0.74rem;font-weight:600;color:{conf_color};background:{conf_bg};padding:0.18rem 0.55rem;border-radius:6px;">● {conf_level}</span>'
+            f'</div>'
+            f'<div class="pred-row-top">'
+            f'<span class="pred-badge {badge_cls}">{info["title"]}</span>'
+            f'<span class="pred-conf">{confidence:.2%}</span>'
+            f'</div>'
+            f'<div style="font-size:0.83rem;color:#cbd5e1;line-height:1.4;">{info["desc"]}</div>'
+            f'</div>',
+            unsafe_allow_html=True,
         )
+
+        # Penjelasan otomatis jika confidence rendah / sedang
+        if confidence < 0.60 or margin < 0.15:
+            st.markdown(
+                f'<div class="ws-disclaimer" style="margin-bottom:0.85rem;">'
+                f'<strong>⚠️ Penjelasan Confidence Rendah ({confidence:.2%}):</strong><br>'
+                f'Model masih ragu antara <strong>{CLASS_INFO[top1_cls]["title"]} ({top1_prob:.2%})</strong> '
+                f'dan <strong>{CLASS_INFO[top2_cls]["title"]} ({top2_prob:.2%})</strong> (selisih hanya {margin:.2%}). '
+                f'Hal ini umumnya terjadi jika fitur lesi berada di perbatasan dua kelas, sudut irisan/kontras MRI berbeda, '
+                f'atau area fokus Grad-CAM belum tepat mengenai massa tumor. '
+                f'<strong>Disarankan verifikasi langsung oleh dokter spesialis radiologi.</strong>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+        elif confidence < 0.80:
+            st.markdown(
+                f'<div class="ws-disclaimer" style="margin-bottom:0.85rem;">'
+                f'<strong>ℹ️ Catatan Confidence Sedang ({confidence:.2%}):</strong> '
+                f'Prediksi mengarah ke <strong>{CLASS_INFO[top1_cls]["title"]}</strong>, namun kelas '
+                f'<strong>{CLASS_INFO[top2_cls]["title"]} ({top2_prob:.2%})</strong> masih memiliki peluang cukup besar. '
+                f'Periksa peta fokus Grad-CAM untuk memastikan sorotan tepat pada area jaringan otak/lesi.'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+
+        # Distribusi probabilitas Softmax 4 kelas
+        bars_html = [
+            '<div class="ws-card">'
+            '<div class="ws-card-head">'
+            '<span class="ws-card-title">Distribusi Probabilitas per Kelas</span>'
+            '<span class="ws-chip">Softmax 4-Class</span>'
+            '</div>'
+        ]
+        for idx, (cls_name, prob) in enumerate(sorted_probs):
+            fill_cls = "prob-fill-top" if idx == 0 else "prob-fill-other"
+            pct = max(0.0, min(100.0, prob * 100.0))
+            fw = "700" if idx == 0 else "500"
+            val_color = "#38bdf8" if idx == 0 else "#94a3b8"
+            dot_html = '<span style="color:#38bdf8;">● </span>' if idx == 0 else '<span style="color:#475569;">● </span>'
+            bars_html.append(
+                f'<div class="prob-row">'
+                f'<div class="prob-meta">'
+                f'<span style="color:#e2e8f0;font-weight:{fw};">{dot_html}{CLASS_INFO[cls_name]["title"]}</span>'
+                f'<span style="color:{val_color};font-weight:600;">{prob:.2%}</span>'
+                f'</div>'
+                f'<div class="prob-track"><div class="{fill_cls}" style="width:{pct:.2f}%;"></div></div>'
+                f'</div>'
+            )
+        bars_html.append("</div>")
+        st.markdown("".join(bars_html), unsafe_allow_html=True)
+
+        # Telemetri Teknis
+        st.markdown(
+            f'<div class="ws-card" style="font-size:0.82rem;">'
+            f'<div style="display:flex;justify-content:space-between;margin-bottom:0.35rem;">'
+            f'<span style="color:#94a3b8;">Integritas Citra Input:</span>'
+            f'<span style="color:#34d399;font-weight:600;">✓ Valid</span>'
+            f'</div>'
+            f'<div style="display:flex;justify-content:space-between;margin-bottom:0.35rem;">'
+            f'<span style="color:#94a3b8;">Dimensi Asli:</span>'
+            f'<span style="color:#e2e8f0;">{orig_w} × {orig_h} px</span>'
+            f'</div>'
+            f'<div style="display:flex;justify-content:space-between;margin-bottom:0.35rem;">'
+            f'<span style="color:#94a3b8;">Device Inference:</span>'
+            f'<span style="color:#e2e8f0;">{str(device).upper()}</span>'
+            f'</div>'
+            f'<div style="display:flex;justify-content:space-between;">'
+            f'<span style="color:#94a3b8;">Inference Latency:</span>'
+            f'<span style="color:#e2e8f0;">{latency_ms:.0f} ms</span>'
+            f'</div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+
+st.markdown(
+    '<div class="ws-footer">'
+    '<span>NeuroScan AI · Modul Explainability Grad-CAM untuk Riset Radiologi</span>'
+    '<span>Arsitektur Model: ResNet50 Transfer Learning (4 Kelas)</span>'
+    '</div>',
+    unsafe_allow_html=True,
+)

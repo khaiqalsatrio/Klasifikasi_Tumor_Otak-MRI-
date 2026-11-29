@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 from PIL import Image, UnidentifiedImageError
@@ -29,6 +30,47 @@ def get_cached_model(
         _MODEL_CACHE[cache_key] = (model, class_names, device)
 
     return _MODEL_CACHE[cache_key]
+
+
+def validate_mri_image(image: Image.Image) -> None:
+    """Memvalidasi apakah citra layak diproses sebagai MRI (bukan gambar berwarna/polos)."""
+    rgb = image.convert("RGB")
+    w, h = rgb.size
+    if w < 64 or h < 64:
+        raise ValueError(
+            f"Resolusi gambar terlalu kecil ({w}x{h} px). Minimal 64x64 px."
+        )
+
+    arr = np.asarray(rgb, dtype=np.float32)
+    if float(arr.std()) < 5.0:
+        raise ValueError("Gambar tampak polos/kosong dan bukan citra MRI yang valid.")
+
+    # Citra MRI otak bersifat grayscale/monokrom (selisih antar channel RGB sangat kecil)
+    channel_diff = np.maximum(
+        np.abs(arr[:, :, 0] - arr[:, :, 1]),
+        np.abs(arr[:, :, 1] - arr[:, :, 2]),
+    )
+    if float(channel_diff.mean()) > 10.0 or float(np.percentile(channel_diff, 95)) > 30.0:
+        raise ValueError(
+            "Gambar terdeteksi sebagai citra berwarna (bukan citra MRI grayscale). "
+            "Silakan unggah citra MRI otak yang valid."
+        )
+
+    # Citra MRI otak berlatar gelap, bukan foto/dokumen berlatar putih
+    gray = arr.mean(axis=2)
+    h, w = gray.shape
+    b = max(4, min(h, w) // 20)
+    border = np.concatenate([
+        gray[:b, :].ravel(),
+        gray[-b:, :].ravel(),
+        gray[:, :b].ravel(),
+        gray[:, -b:].ravel(),
+    ])
+    white_ratio = float((gray >= 235.0).mean())
+    if white_ratio > 0.30 or float(np.median(border)) > 180.0:
+        raise ValueError(
+            "Gambar memiliki latar belakang putih/terlalu terang dan tidak sesuai karakteristik citra MRI otak."
+        )
 
 
 def validate_and_load_image(path: str | Path) -> Image.Image:
@@ -81,6 +123,7 @@ def predict_image(
 ) -> Dict:
     """Memvalidasi file gambar lalu menjalankan prediksi kelas tumor otak."""
     image = validate_and_load_image(path)
+    validate_mri_image(image)
     return predict_pil_image(image, checkpoint_path=checkpoint_path)
 
 
