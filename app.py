@@ -2,12 +2,20 @@
 
 import io
 import json
+import logging
 import time
 from pathlib import Path
 from typing import Dict
 
 import streamlit as st
 from PIL import Image, UnidentifiedImageError
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    datefmt="%H:%M:%S",
+)
+logger = logging.getLogger("neuroscan")
 
 from src.config import CLASS_NAMES, TEST_DIR
 from src.dataset import get_transforms
@@ -389,6 +397,13 @@ with col_left:
         options=["Jet", "Viridis", "Inferno"],
         horizontal=True,
     )
+    layer_choice = st.radio(
+        "Lapisan Target Grad-CAM",
+        options=["layer4[-1]", "layer3[-1]"],
+        horizontal=True,
+        help="Bandingkan layer akhir (layer4) dengan layer menengah (layer3) untuk melihat fitur lokal tumor.",
+    )
+    layer_key = "layer3" if layer_choice.startswith("layer3") else "layer4"
 
     class_cards_placeholder = st.empty()
 
@@ -401,11 +416,14 @@ if uploaded_file is not None:
         image = _load_image_from_bytes(uploaded_file.getvalue())
         validate_mri_image(image)
         source_name = uploaded_file.name
+        logger.info("Upload valid: %s (%dx%d px)", source_name, *image.size)
     except ValueError as exc:
+        logger.warning("Upload ditolak (%s): %s", uploaded_file.name, exc)
         with col_center:
             st.error(f"Validasi Gambar Ditolak: {exc}")
         image = None
     except (UnidentifiedImageError, OSError):
+        logger.warning("Upload gagal: file korup (%s)", uploaded_file.name)
         with col_center:
             st.error("File yang diunggah korup atau bukan gambar yang valid.")
         image = None
@@ -413,6 +431,7 @@ elif sample_options[selected_sample] is not None:
     sample_path: Path = sample_options[selected_sample]
     image = _load_image_from_bytes(sample_path.read_bytes())
     source_name = sample_path.name
+    logger.info("Sampel dipilih: %s (%dx%d px)", source_name, *image.size)
 
 # Render daftar kelas di kolom kiri (highlight jika sudah ada prediksi)
 def _render_class_cards(active_label: str | None = None) -> None:
@@ -486,18 +505,27 @@ if image is None:
         )
 else:
     t0 = time.perf_counter()
+    logger.info("Memulai inferensi untuk '%s' (Grad-CAM: %s, cmap: %s)...", source_name, layer_choice, cmap_choice)
     with st.spinner("Menjalankan inferensi ResNet50 & menghitung peta Grad-CAM..."):
         result = predict_pil_image(image)
         model, _, device = get_cached_model()
         _, eval_transform = get_transforms()
         model_name = "efficientnet_b0" if hasattr(model, "features") else "resnet50"
-        target_layer = get_target_layer(model, model_name)
+        target_layer = get_target_layer(model, model_name, layer_name=layer_key)
         tensor = eval_transform(image).unsqueeze(0).to(device)
         cam, _, _ = compute_gradcam(model, tensor, target_layer)
         gradcam_img = overlay_heatmap(
             image, cam, alpha=alpha, colormap_name=cmap_choice.lower()
         )
     latency_ms = (time.perf_counter() - t0) * 1000.0
+    logger.info(
+        "Inferensi selesai | File: %s | Prediksi: %s (%.2f%%) | Device: %s | Latency: %.0f ms",
+        source_name,
+        result["label"],
+        result["confidence"] * 100,
+        str(device).upper(),
+        latency_ms,
+    )
 
     _render_header(f"{latency_ms:.0f}ms")
     _render_class_cards(result["label"])
@@ -517,10 +545,10 @@ else:
         v1, v2 = st.columns(2, gap="small")
         with v1:
             st.caption("Citra MRI Asli")
-            st.image(image, use_container_width=True)
+            st.image(image, width="stretch")
         with v2:
             st.caption(f"Area Fokus AI (Grad-CAM · {cmap_choice} Map)")
-            st.image(gradcam_img, use_container_width=True)
+            st.image(gradcam_img, width="stretch")
 
         st.markdown(
             f'<div class="cmap-legend">'
@@ -529,7 +557,7 @@ else:
             f'<span>1.0</span>'
             f'</div>'
             f'<div style="font-size:0.78rem;color:#94a3b8;margin-top:0.35rem;margin-bottom:0.75rem;">'
-            f'Area paling terang/merah menunjukkan bagian yang paling memengaruhi prediksi (<code>layer4[-1]</code>).'
+            f'Area paling terang/merah menunjukkan bagian yang paling memengaruhi prediksi (<code>{layer_choice}</code>).'
             f'</div>',
             unsafe_allow_html=True,
         )
@@ -554,7 +582,7 @@ else:
                 data=img_buf.getvalue(),
                 file_name=f"gradcam_{Path(source_name).stem}.png",
                 mime="image/png",
-                use_container_width=True,
+                width="stretch",
             )
         with dl2:
             st.download_button(
@@ -562,7 +590,7 @@ else:
                 data=report_json,
                 file_name=f"prediksi_{Path(source_name).stem}.json",
                 mime="application/json",
-                use_container_width=True,
+                width="stretch",
             )
 
     # --- KOLOM KANAN: Hasil Prediksi, Penjelasan Low Confidence, Softmax, Telemetri ---

@@ -17,12 +17,18 @@ from src.dataset import _collect_samples, get_transforms
 from src.model import build_model
 
 
-def get_target_layer(model: torch.nn.Module, model_name: str) -> torch.nn.Module:
-    """Mengambil layer konvolusi terakhir backbone untuk Grad-CAM."""
+def get_target_layer(
+    model: torch.nn.Module, model_name: str, layer_name: str = "layer4"
+) -> torch.nn.Module:
+    """Mengambil layer konvolusi backbone untuk Grad-CAM (layer4 atau layer3 pada ResNet50)."""
     arch = model_name.lower().strip()
     if arch == "resnet50":
+        if layer_name == "layer3":
+            return model.layer3[-1]
         return model.layer4[-1]
     if arch == "efficientnet_b0":
+        if layer_name == "layer3":
+            return model.features[-2]
         return model.features[-1]
     raise ValueError(f"Target layer Grad-CAM belum didefinisikan untuk '{model_name}'.")
 
